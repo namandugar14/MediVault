@@ -15,7 +15,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  createCondition,
   deleteCondition,
   formatConditionRange,
   getConditions,
@@ -25,10 +24,10 @@ import {
   initDatabase,
   updateUser,
   type Condition,
-  type CreateConditionInput,
   type MedicalDocumentWithCondition,
   type User,
   type VitalLogWithCondition,
+  createCondition,
 } from '../../src/database/db';
 import { supabase } from '../../src/lib/supabase';
 import {
@@ -36,6 +35,9 @@ import {
   generateAndShareDoctorPdf,
 } from '../../src/utils/pdfReport';
 import AddConditionModal from '../../src/components/AddConditionModal';
+import RazorpayCheckoutModal, {
+  type RazorpaySuccessPayload,
+} from '../../src/components/RazorpayCheckoutModal';
 
 type PeriodKey = '7d' | '30d' | '90d' | 'all';
 
@@ -43,6 +45,13 @@ interface PeriodOption {
   key: PeriodKey;
   label: string;
   days: number | null;
+}
+
+interface CheckoutSession {
+  orderId: string;
+  amount: number;
+  currency: string;
+  keyId: string;
 }
 
 const PERIOD_OPTIONS: PeriodOption[] = [
@@ -53,6 +62,8 @@ const PERIOD_OPTIONS: PeriodOption[] = [
 ];
 
 const RECIPIENT_EMAIL_STORAGE_KEY = 'medivault:official_report_email';
+const PRO_STATUS_STORAGE_KEY = 'medivault:is_pro';
+const PRO_PRICE_PAISE = 29900;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const AUTH_ROUTE = '/auth' as unknown as Href;
 
@@ -96,9 +107,15 @@ export default function ExportAndProfileScreen() {
 
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
+  const [authEmail, setAuthEmail] = useState('');
   const [conditions, setConditions] = useState<Condition[]>([]);
   const [allLogs, setAllLogs] = useState<VitalLogWithCondition[]>([]);
   const [allDocs, setAllDocs] = useState<MedicalDocumentWithCondition[]>([]);
+
+  const [isPro, setIsPro] = useState(false);
+  const [startingPayment, setStartingPayment] = useState(false);
+  const [verifyingPayment, setVerifyingPayment] = useState(false);
+  const [checkoutSession, setCheckoutSession] = useState<CheckoutSession | null>(null);
 
   const [pdfPeriod, setPdfPeriod] = useState<PeriodKey>('30d');
   const [selectedConditionIds, setSelectedConditionIds] = useState<number[]>([]);
@@ -121,8 +138,26 @@ export default function ExportAndProfileScreen() {
   const loadData = useCallback(async () => {
     try {
       await initDatabase();
-      const currentUser = await getCurrentUser();
+      const [currentUser, authRes, cachedPro] = await Promise.all([
+        getCurrentUser(),
+        supabase.auth.getUser(),
+        AsyncStorage.getItem(PRO_STATUS_STORAGE_KEY),
+      ]);
+
       setUser(currentUser);
+
+      const cloudUser = authRes.data?.user;
+      if (cloudUser?.email) {
+        setAuthEmail(cloudUser.email);
+      }
+
+      const cloudIsPro = cloudUser?.user_metadata?.is_pro === true;
+      if (cloudIsPro) {
+        setIsPro(true);
+        await AsyncStorage.setItem(PRO_STATUS_STORAGE_KEY, 'true');
+      } else {
+        setIsPro(cachedPro === 'true');
+      }
 
       if (currentUser) {
         const [conds, logs, docs, savedEmail] = await Promise.all([
@@ -135,7 +170,9 @@ export default function ExportAndProfileScreen() {
         setAllLogs(logs);
         setAllDocs(docs);
         setSelectedConditionIds((prev) =>
-          prev.length === 0 ? conds.map((c) => c.id) : prev.filter((id) => conds.some((c) => c.id === id))
+          prev.length === 0
+            ? conds.map((c) => c.id)
+            : prev.filter((id) => conds.some((c) => c.id === id))
         );
         if (savedEmail) {
           setRecipientEmail((prev) => (prev.trim() ? prev : savedEmail));
@@ -168,6 +205,102 @@ export default function ExportAndProfileScreen() {
     () => PERIOD_OPTIONS.find((p) => p.key === emailPeriod) ?? PERIOD_OPTIONS[1],
     [emailPeriod]
   );
+
+  const handleStartUpgrade = async () => {
+    try {
+      setStartingPayment(true);
+      const receipt = `mv_pro_${Date.now()}`;
+      const { data, error } = await supabase.functions.invoke('create-razorpay-order', {
+        body: {
+          amountInPaise: PRO_PRICE_PAISE,
+          currency: 'INR',
+          receipt,
+        },
+      });
+
+      if (error) {
+        const message = await extractFunctionError(
+          error,
+          'Could not initiate checkout. Please try again.'
+        );
+        Alert.alert('Checkout Error', message);
+        return;
+      }
+
+      const order = data as {
+        orderId?: string;
+        amount?: number;
+        currency?: string;
+        keyId?: string;
+        error?: string;
+      } | null;
+
+      if (!order || order.error || !order.orderId || !order.keyId) {
+        Alert.alert('Checkout Error', order?.error ?? 'Invalid order response from server.');
+        return;
+      }
+
+      setCheckoutSession({
+        orderId: order.orderId,
+        amount: order.amount ?? PRO_PRICE_PAISE,
+        currency: order.currency ?? 'INR',
+        keyId: order.keyId,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unable to start Razorpay checkout.';
+      Alert.alert('Checkout Error', message);
+    } finally {
+      setStartingPayment(false);
+    }
+  };
+
+  const handlePaymentSuccess = async (payload: RazorpaySuccessPayload) => {
+    setCheckoutSession(null);
+    setVerifyingPayment(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('verify-razorpay-payment', {
+        body: {
+          razorpay_order_id: payload.razorpay_order_id,
+          razorpay_payment_id: payload.razorpay_payment_id,
+          razorpay_signature: payload.razorpay_signature,
+        },
+      });
+
+      if (error) {
+        const message = await extractFunctionError(
+          error,
+          'Payment received, but verification failed. Please contact support.'
+        );
+        Alert.alert('Verification Failed', message);
+        return;
+      }
+
+      const result = data as { success?: boolean; verified?: boolean; error?: string } | null;
+      if (!result?.success || !result?.verified) {
+        Alert.alert('Verification Failed', result?.error ?? 'Could not verify payment signature.');
+        return;
+      }
+
+      await AsyncStorage.setItem(PRO_STATUS_STORAGE_KEY, 'true');
+      await supabase.auth.refreshSession();
+      setIsPro(true);
+
+      Alert.alert(
+        'MediVault Pro Activated',
+        'Thank you for upgrading! Your MediVault Pro features are now unlocked on your account.'
+      );
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Error verifying your payment.';
+      Alert.alert('Verification Error', message);
+    } finally {
+      setVerifyingPayment(false);
+    }
+  };
+
+  const handlePaymentFailure = (message: string) => {
+    setCheckoutSession(null);
+    Alert.alert('Payment Failed', message);
+  };
 
   const toggleConditionSelection = (conditionId: number) => {
     setSelectedConditionIds((prev) =>
@@ -293,8 +426,8 @@ export default function ExportAndProfileScreen() {
         return;
       }
 
-      const parsedAge = editAge.trim() ? Number(editAge.trim()) : user.age;
-      if (Number.isNaN(parsedAge) || parsedAge < 0 || parsedAge > 130) {
+      const parsedAge = editAge.trim() ? Number(editAge.trim()) : null;
+      if (parsedAge !== null && (Number.isNaN(parsedAge) || parsedAge < 0 || parsedAge > 130)) {
         Alert.alert('Invalid Age', 'Please enter a valid age between 0 and 130.');
         return;
       }
@@ -302,7 +435,7 @@ export default function ExportAndProfileScreen() {
       setSavingProfile(true);
       await updateUser(user.id, {
         name: trimmedName,
-        age: parsedAge,
+        age: parsedAge ?? user.age,
         blood_group: editBloodGroup.trim(),
         emergency_contact: editEmergencyContact.trim(),
       });
@@ -314,13 +447,6 @@ export default function ExportAndProfileScreen() {
     } finally {
       setSavingProfile(false);
     }
-  };
-
-  const handleAddConditionSubmit = async (input: CreateConditionInput) => {
-    if (!user) return;
-    await createCondition(user.id, input);
-    setAddConditionOpen(false);
-    await loadData();
   };
 
   const handleDeleteCondition = (condition: Condition) => {
@@ -356,6 +482,7 @@ export default function ExportAndProfileScreen() {
         onPress: async () => {
           try {
             setLoggingOut(true);
+            await AsyncStorage.removeItem(PRO_STATUS_STORAGE_KEY);
             await supabase.auth.signOut();
             router.replace(AUTH_ROUTE);
           } catch (err: unknown) {
@@ -389,6 +516,67 @@ export default function ExportAndProfileScreen() {
           <Text style={styles.screenSubtitle}>
             Share clinical summaries, email your history, and manage your health profile.
           </Text>
+        </View>
+
+        {/* MediVault Pro Card */}
+        <View style={[styles.card, isPro ? styles.proActiveCard : styles.proUpgradeCard]}>
+          <View style={styles.cardHeaderRow}>
+            <View
+              style={[
+                styles.cardIconWrap,
+                isPro ? styles.proActiveIconWrap : styles.proUpgradeIconWrap,
+              ]}
+            >
+              <Ionicons
+                name={isPro ? 'checkmark-circle' : 'sparkles-outline'}
+                size={22}
+                color={isPro ? '#047857' : '#B45309'}
+              />
+            </View>
+            <View style={styles.cardTitleGroup}>
+              <View style={styles.proTitleRow}>
+                <Text style={styles.cardTitle}>MediVault Pro</Text>
+                {isPro ? (
+                  <View style={styles.proActiveBadge}>
+                    <Text style={styles.proActiveBadgeText}>MediVault Pro Active</Text>
+                  </View>
+                ) : (
+                  <View style={styles.proPriceBadge}>
+                    <Text style={styles.proPriceBadgeText}>₹299 One-Time</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={styles.cardSubtitle}>
+                {isPro
+                  ? 'All premium clinical reports, unlimited condition tracking, and automated email summaries are unlocked.'
+                  : 'Unlock unlimited tracked conditions, priority PDF doctor packets, and automated clinical report emails.'}
+              </Text>
+            </View>
+          </View>
+
+          {!isPro ? (
+            <Pressable
+              onPress={() => void handleStartUpgrade()}
+              disabled={startingPayment || verifyingPayment}
+              style={[
+                styles.proUpgradeButton,
+                (startingPayment || verifyingPayment) && styles.buttonDisabled,
+              ]}
+            >
+              {startingPayment || verifyingPayment ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Ionicons name="card-outline" size={18} color="#FFFFFF" />
+              )}
+              <Text style={styles.primaryButtonText}>
+                {verifyingPayment
+                  ? 'Verifying Payment...'
+                  : startingPayment
+                    ? 'Preparing Checkout...'
+                    : 'Upgrade to MediVault Pro — ₹299'}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
 
         {/* Automated Email History */}
@@ -453,8 +641,7 @@ export default function ExportAndProfileScreen() {
           </Pressable>
 
           <Text style={styles.footnoteText}>
-            Note: On Resend&apos;s free tier without a verified domain, test emails can only be
-            delivered to the email address registered to your Resend account.
+            Reports are formatted as a clinical summary and sent directly from MediVault Health.
           </Text>
         </View>
 
@@ -503,7 +690,7 @@ export default function ExportAndProfileScreen() {
                       onPress={() => toggleConditionSelection(cond.id)}
                       style={[styles.filterChip, selected && styles.filterChipActive]}
                     >
-                      <View style={[styles.colorDot, { backgroundColor: cond.color_hex }]} />
+                      <View style={[styles.colorDot, { backgroundColor: (cond as any).color || "#0F766E" }]} />
                       <Text
                         style={[styles.filterChipText, selected && styles.filterChipTextActive]}
                       >
@@ -597,7 +784,7 @@ export default function ExportAndProfileScreen() {
                 ]}
               >
                 <View style={styles.conditionInfo}>
-                  <View style={[styles.colorDotLarge, { backgroundColor: cond.color_hex }]} />
+                  <View style={[styles.colorDotLarge, { backgroundColor: (cond as any).color || "#0F766E" }]} />
                   <View style={styles.conditionTextWrap}>
                     <Text style={styles.conditionName}>{cond.name}</Text>
                     <Text style={styles.conditionRange}>
@@ -617,6 +804,21 @@ export default function ExportAndProfileScreen() {
           )}
         </View>
       </ScrollView>
+
+      {checkoutSession ? (
+        <RazorpayCheckoutModal
+          visible={Boolean(checkoutSession)}
+          orderId={checkoutSession.orderId}
+          amount={checkoutSession.amount}
+          currency={checkoutSession.currency}
+          keyId={checkoutSession.keyId}
+          userName={user?.name}
+          userEmail={authEmail || user?.email || undefined}
+          onSuccess={(payload) => void handlePaymentSuccess(payload)}
+          onFailure={handlePaymentFailure}
+          onClose={() => setCheckoutSession(null)}
+        />
+      ) : null}
 
       {editModalOpen ? (
         <Modal
@@ -694,7 +896,10 @@ export default function ExportAndProfileScreen() {
         <AddConditionModal
           visible={addConditionOpen}
           onClose={() => setAddConditionOpen(false)}
-          onSubmit={handleAddConditionSubmit}
+          onSubmit={async (input) => {
+            await createCondition(user.id, input);
+            await loadData();
+          }}
         />
       ) : null}
     </SafeAreaView>
@@ -737,6 +942,60 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
+  proActiveCard: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  proUpgradeCard: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  proActiveIconWrap: {
+    backgroundColor: '#D1FAE5',
+  },
+  proUpgradeIconWrap: {
+    backgroundColor: '#FEF3C7',
+  },
+  proTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  proActiveBadge: {
+    backgroundColor: '#047857',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  proActiveBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  proPriceBadge: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  proPriceBadgeText: {
+    color: '#92400E',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  proUpgradeButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#0F766E',
+    borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+  },
   cardHeaderRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -761,8 +1020,9 @@ const styles = StyleSheet.create({
   },
   cardSubtitle: {
     fontSize: 13,
-    color: '#64748B',
-    marginTop: 2,
+    color: '#475569',
+    marginTop: 4,
+    lineHeight: 18,
   },
   fieldLabel: {
     fontSize: 12,
