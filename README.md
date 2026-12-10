@@ -196,3 +196,14 @@ Scan the QR code with Expo Go (Android) or the Camera app (iOS).
 ## License
 
 This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for details.
+
+---
+
+## Author & Contact
+
+**Naman Dugar**
+
+- **GitHub:** [@namandugar14](https://github.com/namandugar14)
+- **Email:** [namandugar2006@gmail.com](mailto:namandugar2006@gmail.com)
+- **Web Portal:** [https://medivault-web.vercel.app](https://medivault-web.vercel.app)
+- **Repository:** [https://github.com/namandugar14/MediVault](https://github.com/namandugar14/MediVault)
