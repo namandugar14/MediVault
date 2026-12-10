@@ -1,536 +1,687 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Modal,
   Pressable,
+  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { Href, useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import * as Sharing from 'expo-sharing';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  BLOOD_GROUPS,
-  Condition,
   createCondition,
-  CreateConditionInput,
   deleteCondition,
   formatConditionRange,
   getConditions,
   getCurrentUser,
-  getDoctorReportData,
-  getSavedDoctorEmail,
-  logoutUser,
-  REPORT_PERIOD_OPTIONS,
-  ReportPeriod,
-  saveDoctorEmail,
+  getMedicalDocuments,
+  getVitalLogs,
+  initDatabase,
   updateUser,
-  User,
-  validateEmail,
+  type Condition,
+  type CreateConditionInput,
+  type MedicalDocumentWithCondition,
+  type User,
+  type VitalLogWithCondition,
 } from '../../src/database/db';
+import { supabase } from '../../src/lib/supabase';
 import {
+  buildClinicalReportHtml,
   generateAndShareDoctorPdf,
-  sendDoctorPdfViaEmail,
 } from '../../src/utils/pdfReport';
 import AddConditionModal from '../../src/components/AddConditionModal';
 
+type PeriodKey = '7d' | '30d' | '90d' | 'all';
+
+interface PeriodOption {
+  key: PeriodKey;
+  label: string;
+  days: number | null;
+}
+
+const PERIOD_OPTIONS: PeriodOption[] = [
+  { key: '7d', label: 'Last 7 Days', days: 7 },
+  { key: '30d', label: 'Last 30 Days', days: 30 },
+  { key: '90d', label: 'Last 90 Days', days: 90 },
+  { key: 'all', label: 'All History', days: null },
+];
+
+const RECIPIENT_EMAIL_STORAGE_KEY = 'medivault:official_report_email';
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const AUTH_ROUTE = '/auth' as unknown as Href;
 
-export default function ExportProfileScreen() {
+function filterLogsByDays(
+  logs: VitalLogWithCondition[],
+  days: number | null
+): VitalLogWithCondition[] {
+  if (days === null) return logs;
+  const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+  return logs.filter((log) => {
+    const ts = new Date(log.recorded_at).getTime();
+    return !Number.isNaN(ts) && ts >= cutoffMs;
+  });
+}
+
+async function extractFunctionError(err: unknown, fallback: string): Promise<string> {
+  if (err && typeof err === 'object') {
+    const record = err as { message?: string; context?: Response };
+    if (record.context && typeof record.context.json === 'function') {
+      try {
+        const body = (await record.context.json()) as { error?: string; message?: string };
+        if (typeof body?.error === 'string' && body.error.trim()) {
+          return body.error.trim();
+        }
+        if (typeof body?.message === 'string' && body.message.trim()) {
+          return body.message.trim();
+        }
+      } catch {
+        // Fall through to default error message
+      }
+    }
+    if (typeof record.message === 'string' && record.message.trim()) {
+      return record.message.trim();
+    }
+  }
+  return fallback;
+}
+
+export default function ExportAndProfileScreen() {
   const router = useRouter();
+
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [conditions, setConditions] = useState<Condition[]>([]);
+  const [allLogs, setAllLogs] = useState<VitalLogWithCondition[]>([]);
+  const [allDocs, setAllDocs] = useState<MedicalDocumentWithCondition[]>([]);
 
+  const [pdfPeriod, setPdfPeriod] = useState<PeriodKey>('30d');
   const [selectedConditionIds, setSelectedConditionIds] = useState<number[]>([]);
-  const [pdfPeriod, setPdfPeriod] = useState<ReportPeriod>('30');
   const [generatingPdf, setGeneratingPdf] = useState(false);
+
+  const [recipientEmail, setRecipientEmail] = useState('');
+  const [emailPeriod, setEmailPeriod] = useState<PeriodKey>('30d');
+  const [sendingEmail, setSendingEmail] = useState(false);
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editName, setEditName] = useState('');
   const [editAge, setEditAge] = useState('');
-  const [editBloodGroup, setEditBloodGroup] = useState('O+');
+  const [editBloodGroup, setEditBloodGroup] = useState('');
   const [editEmergencyContact, setEditEmergencyContact] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [addConditionOpen, setAddConditionOpen] = useState(false);
-
-  const [doctorEmail, setDoctorEmail] = useState('');
-  const [emailPeriod, setEmailPeriod] = useState<ReportPeriod>('30');
-  const [sendingEmail, setSendingEmail] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
+      await initDatabase();
       const currentUser = await getCurrentUser();
-      if (!currentUser) {
-        router.replace(AUTH_ROUTE);
-        return;
-      }
       setUser(currentUser);
 
-      const [conds, savedEmail] = await Promise.all([
-        getConditions(currentUser.id),
-        getSavedDoctorEmail(),
-      ]);
-      setConditions(conds);
-      setSelectedConditionIds((prev) => {
-        const valid = prev.filter((id) => conds.some((c) => c.id === id));
-        return valid.length > 0 ? valid : conds.map((c) => c.id);
-      });
-      if (savedEmail) {
-        setDoctorEmail((prev) => (prev ? prev : savedEmail));
+      if (currentUser) {
+        const [conds, logs, docs, savedEmail] = await Promise.all([
+          getConditions(currentUser.id),
+          getVitalLogs(undefined, 1000),
+          getMedicalDocuments(),
+          AsyncStorage.getItem(RECIPIENT_EMAIL_STORAGE_KEY),
+        ]);
+        setConditions(conds);
+        setAllLogs(logs);
+        setAllDocs(docs);
+        setSelectedConditionIds((prev) =>
+          prev.length === 0 ? conds.map((c) => c.id) : prev.filter((id) => conds.some((c) => c.id === id))
+        );
+        if (savedEmail) {
+          setRecipientEmail((prev) => (prev.trim() ? prev : savedEmail));
+        }
+      } else {
+        setConditions([]);
+        setAllLogs([]);
+        setAllDocs([]);
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to load profile.';
-      Alert.alert('Error', msg);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unable to load your profile data.';
+      Alert.alert('Load Error', message);
     } finally {
       setLoading(false);
     }
-  }, [router]);
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadData();
+      void loadData();
     }, [loadData])
   );
 
-  const toggleConditionSelection = (id: number) => {
+  const activePdfPeriod = useMemo(
+    () => PERIOD_OPTIONS.find((p) => p.key === pdfPeriod) ?? PERIOD_OPTIONS[1],
+    [pdfPeriod]
+  );
+
+  const activeEmailPeriod = useMemo(
+    () => PERIOD_OPTIONS.find((p) => p.key === emailPeriod) ?? PERIOD_OPTIONS[1],
+    [emailPeriod]
+  );
+
+  const toggleConditionSelection = (conditionId: number) => {
     setSelectedConditionIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      prev.includes(conditionId)
+        ? prev.filter((id) => id !== conditionId)
+        : [...prev, conditionId]
     );
   };
 
-  const getDaysForPeriod = (period: ReportPeriod): number | null => {
-    return REPORT_PERIOD_OPTIONS.find((opt) => opt.key === period)?.days ?? 30;
-  };
-
   const handleGeneratePdf = async () => {
-    if (!user || generatingPdf) return;
-    if (conditions.length > 0 && selectedConditionIds.length === 0) {
-      Alert.alert('Select Conditions', 'Please select at least one condition to include.');
-      return;
-    }
-
-    setGeneratingPdf(true);
     try {
-      const payload = await getDoctorReportData(
-        user.id,
-        selectedConditionIds,
-        getDaysForPeriod(pdfPeriod)
+      if (!user) {
+        Alert.alert('Profile Required', 'Please sign in to generate a health summary.');
+        return;
+      }
+
+      const chosenConditions =
+        selectedConditionIds.length > 0
+          ? conditions.filter((c) => selectedConditionIds.includes(c.id))
+          : conditions;
+
+      const chosenIds = new Set(chosenConditions.map((c) => c.id));
+      const filteredLogs = filterLogsByDays(
+        allLogs.filter((l) => chosenIds.has(l.condition_id)),
+        activePdfPeriod.days
       );
-      await generateAndShareDoctorPdf(payload);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not generate PDF report.';
-      Alert.alert('Export Failed', msg);
+      const filteredDocs = allDocs.filter(
+        (d) => d.condition_id === null || chosenIds.has(d.condition_id)
+      );
+
+      setGeneratingPdf(true);
+      await generateAndShareDoctorPdf({
+        user,
+        conditions: chosenConditions,
+        logs: filteredLogs,
+        documents: filteredDocs,
+        periodLabel: activePdfPeriod.label,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Could not generate PDF summary.';
+      Alert.alert('Export Error', message);
     } finally {
       setGeneratingPdf(false);
     }
   };
 
+  const handleSendOfficialEmail = async () => {
+    try {
+      if (!user) {
+        Alert.alert('Profile Required', 'Please sign in to send your health report.');
+        return;
+      }
+
+      const trimmedEmail = recipientEmail.trim();
+      if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
+        Alert.alert('Invalid Email', 'Please enter a valid recipient email address.');
+        return;
+      }
+
+      const filteredLogs = filterLogsByDays(allLogs, activeEmailPeriod.days);
+      const reportHtml = buildClinicalReportHtml({
+        user,
+        conditions,
+        logs: filteredLogs,
+        documents: allDocs,
+        periodLabel: activeEmailPeriod.label,
+      });
+
+      setSendingEmail(true);
+      await AsyncStorage.setItem(RECIPIENT_EMAIL_STORAGE_KEY, trimmedEmail);
+
+      const { data, error } = await supabase.functions.invoke('send-health-report', {
+        body: {
+          recipientEmail: trimmedEmail,
+          patientName: user.name || 'Patient',
+          periodLabel: activeEmailPeriod.label,
+          reportHtml,
+        },
+      });
+
+      if (error) {
+        const message = await extractFunctionError(
+          error,
+          'Could not send the health report email. Please check your connection and try again.'
+        );
+        Alert.alert('Email Failed', message);
+        return;
+      }
+
+      const responseData = data as { success?: boolean; error?: string } | null;
+      if (responseData?.error) {
+        Alert.alert('Email Failed', responseData.error);
+        return;
+      }
+
+      Alert.alert(
+        'Report Sent',
+        `Your MediVault Health Summary (${activeEmailPeriod.label}) has been sent to ${trimmedEmail}.`
+      );
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to send health report email.';
+      Alert.alert('Email Failed', message);
+    } finally {
+      setSendingEmail(false);
+    }
+  };
+
   const openEditProfile = () => {
     if (!user) return;
-    setEditName(user.name);
-    setEditAge(String(user.age));
-    setEditBloodGroup(user.blood_group);
-    setEditEmergencyContact(user.emergency_contact);
+    setEditName(user.name ?? '');
+    setEditAge(user.age !== null && user.age !== undefined ? String(user.age) : '');
+    setEditBloodGroup(user.blood_group ?? '');
+    setEditEmergencyContact(user.emergency_contact ?? '');
     setEditModalOpen(true);
   };
 
   const handleSaveProfile = async () => {
-    if (!user || savingProfile) return;
-    setSavingProfile(true);
     try {
-      const updated = await updateUser(user.id, {
-        name: editName,
-        age: Number(editAge),
-        blood_group: editBloodGroup,
-        emergency_contact: editEmergencyContact,
+      if (!user) return;
+      const trimmedName = editName.trim();
+      if (!trimmedName) {
+        Alert.alert('Name Required', 'Please enter your full name.');
+        return;
+      }
+
+      const parsedAge = editAge.trim() ? Number(editAge.trim()) : user.age;
+      if (Number.isNaN(parsedAge) || parsedAge < 0 || parsedAge > 130) {
+        Alert.alert('Invalid Age', 'Please enter a valid age between 0 and 130.');
+        return;
+      }
+
+      setSavingProfile(true);
+      await updateUser(user.id, {
+        name: trimmedName,
+        age: parsedAge,
+        blood_group: editBloodGroup.trim(),
+        emergency_contact: editEmergencyContact.trim(),
       });
-      setUser(updated);
       setEditModalOpen(false);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not update profile.';
-      Alert.alert('Update Failed', msg);
+      await loadData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unable to save profile changes.';
+      Alert.alert('Update Error', message);
     } finally {
       setSavingProfile(false);
     }
   };
 
-  const handleAddCondition = async (input: CreateConditionInput) => {
+  const handleAddConditionSubmit = async (input: CreateConditionInput) => {
     if (!user) return;
     await createCondition(user.id, input);
     setAddConditionOpen(false);
     await loadData();
   };
 
-  const handleDeleteCondition = (cond: Condition) => {
-    Alert.alert('Remove Condition', `Delete "${cond.name}" and its logged readings?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await deleteCondition(cond.id);
-            await loadData();
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Could not delete condition.';
-            Alert.alert('Error', msg);
-          }
+  const handleDeleteCondition = (condition: Condition) => {
+    Alert.alert(
+      'Remove Condition',
+      `Remove "${condition.name}" and all of its logged readings?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await deleteCondition(condition.id);
+              await loadData();
+            } catch (err: unknown) {
+              const message =
+                err instanceof Error ? err.message : 'Unable to remove this condition.';
+              Alert.alert('Delete Error', message);
+            }
+          },
         },
-      },
-    ]);
+      ]
+    );
   };
 
-  const handleLogout = () => {
-    Alert.alert('Log Out', 'Sign out of your MediVault account on this device?', [
+  const handleSignOut = () => {
+    Alert.alert('Log Out', 'Are you sure you want to log out of MediVault?', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Log Out',
         style: 'destructive',
         onPress: async () => {
           try {
-            await logoutUser();
+            setLoggingOut(true);
+            await supabase.auth.signOut();
             router.replace(AUTH_ROUTE);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Could not log out.';
-            Alert.alert('Error', msg);
+          } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : 'Failed to log out.';
+            Alert.alert('Sign Out Error', message);
+          } finally {
+            setLoggingOut(false);
           }
         },
       },
     ]);
   };
 
-  const handleSendEmailReport = async () => {
-    if (!user || sendingEmail) return;
-    const cleanEmail = doctorEmail.trim();
-    if (!validateEmail(cleanEmail)) {
-      Alert.alert('Invalid Email', 'Please enter a valid recipient email address.');
-      return;
-    }
-
-    setSendingEmail(true);
-    try {
-      await saveDoctorEmail(cleanEmail);
-      const conditionIdsToUse =
-        selectedConditionIds.length > 0 ? selectedConditionIds : conditions.map((c) => c.id);
-      const payload = await getDoctorReportData(
-        user.id,
-        conditionIdsToUse,
-        getDaysForPeriod(emailPeriod)
-      );
-
-      const result = await sendDoctorPdfViaEmail(payload, cleanEmail);
-
-      if (result.status === 'unavailable') {
-        Alert.alert(
-          'No Mail App Configured',
-          'Your PDF summary is ready, but no email app is set up on this device. Would you like to share the PDF directly instead?',
-          [
-            { text: 'Cancel', style: 'cancel' },
-            {
-              text: 'Share PDF',
-              onPress: async () => {
-                try {
-                  if (await Sharing.isAvailableAsync()) {
-                    await Sharing.shareAsync(result.fileUri, {
-                      mimeType: 'application/pdf',
-                      UTI: 'com.adobe.pdf',
-                    });
-                  }
-                } catch {
-                  Alert.alert('Share Failed', 'Unable to open share sheet.');
-                }
-              },
-            },
-          ]
-        );
-      } else if (result.status === 'sent') {
-        Alert.alert('Report Sent', `Your health summary was emailed to ${cleanEmail}.`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to send email report.';
-      Alert.alert('Email Failed', msg);
-    } finally {
-      setSendingEmail(false);
-    }
-  };
-
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color="#0D9488" />
-      </View>
+      <SafeAreaView style={styles.centered}>
+        <ActivityIndicator size="large" color="#0F766E" />
+      </SafeAreaView>
     );
   }
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-    >
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>Doctor PDF Summary</Text>
-        <Text style={styles.sectionSub}>
-          Generate a clean clinical report for your next visit.
-        </Text>
-
-        <Text style={styles.label}>Timeframe</Text>
-        <View style={styles.periodRow}>
-          {REPORT_PERIOD_OPTIONS.map((opt) => {
-            const active = pdfPeriod === opt.key;
-            return (
-              <Pressable
-                key={opt.key}
-                style={[styles.periodBtn, active && styles.periodBtnActive]}
-                onPress={() => setPdfPeriod(opt.key)}
-              >
-                <Text style={[styles.periodText, active && styles.periodTextActive]}>
-                  {opt.label.replace('Last ', '')}
-                </Text>
-              </Pressable>
-            );
-          })}
+    <SafeAreaView style={styles.safeArea}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.headerBlock}>
+          <Text style={styles.screenTitle}>Reports &amp; Profile</Text>
+          <Text style={styles.screenSubtitle}>
+            Share clinical summaries, email your history, and manage your health profile.
+          </Text>
         </View>
 
-        {conditions.length > 0 ? (
-          <>
-            <Text style={styles.label}>Include Conditions</Text>
-            <View style={styles.checkList}>
-              {conditions.map((cond) => {
-                const checked = selectedConditionIds.includes(cond.id);
-                return (
-                  <Pressable
-                    key={cond.id}
-                    style={[styles.checkChip, checked && styles.checkChipActive]}
-                    onPress={() => toggleConditionSelection(cond.id)}
-                  >
-                    <Ionicons
-                      name={checked ? 'checkbox' : 'square-outline'}
-                      size={16}
-                      color={checked ? '#0D9488' : '#64748B'}
-                    />
-                    <Text style={[styles.checkText, checked && styles.checkTextActive]}>
-                      {cond.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </>
-        ) : null}
-
-        <Pressable
-          style={[styles.primaryBtn, generatingPdf && styles.disabledBtn]}
-          onPress={handleGeneratePdf}
-          disabled={generatingPdf}
-        >
-          {generatingPdf ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <>
-              <Ionicons name="document-text-outline" size={18} color="#FFFFFF" />
-              <Text style={styles.primaryBtnText}>Generate & Share PDF</Text>
-            </>
-          )}
-        </Pressable>
-      </View>
-
-      {user ? (
+        {/* Automated Email History */}
         <View style={styles.card}>
-          <View style={styles.headerRow}>
-            <Text style={styles.sectionTitle}>Patient Profile</Text>
-            <Pressable style={styles.outlineBtn} onPress={openEditProfile}>
-              <Text style={styles.outlineBtnText}>Edit Profile</Text>
-            </Pressable>
-          </View>
-
-          <View style={styles.profileGrid}>
-            <View style={styles.profileCell}>
-              <Text style={styles.metaLabel}>Full Name</Text>
-              <Text style={styles.metaValue}>{user.name}</Text>
+          <View style={styles.cardHeaderRow}>
+            <View style={styles.cardIconWrap}>
+              <Ionicons name="mail-outline" size={20} color="#0F766E" />
             </View>
-            <View style={styles.profileCell}>
-              <Text style={styles.metaLabel}>Email</Text>
-              <Text style={styles.metaValue}>{user.email || '—'}</Text>
-            </View>
-            <View style={styles.profileCell}>
-              <Text style={styles.metaLabel}>Age & Blood Group</Text>
-              <Text style={styles.metaValue}>
-                {user.age} yrs • {user.blood_group}
+            <View style={styles.cardTitleGroup}>
+              <Text style={styles.cardTitle}>Automated Email History</Text>
+              <Text style={styles.cardSubtitle}>
+                Send a formatted health summary directly from MediVault Health.
               </Text>
             </View>
-            <View style={styles.profileCell}>
-              <Text style={styles.metaLabel}>Emergency Contact</Text>
-              <Text style={styles.metaValue}>{user.emergency_contact}</Text>
-            </View>
           </View>
 
-          <Pressable style={styles.logoutBtn} onPress={handleLogout}>
-            <Ionicons name="log-out-outline" size={18} color="#B91C1C" />
-            <Text style={styles.logoutBtnText}>Log Out</Text>
-          </Pressable>
-        </View>
-      ) : null}
+          <Text style={styles.fieldLabel}>Recipient Email</Text>
+          <TextInput
+            style={styles.input}
+            value={recipientEmail}
+            onChangeText={setRecipientEmail}
+            placeholder="doctor@example.com"
+            placeholderTextColor="#94A3B8"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            editable={!sendingEmail}
+          />
 
-      <View style={styles.card}>
-        <View style={styles.headerRow}>
-          <Text style={styles.sectionTitle}>Tracked Conditions</Text>
-          <Pressable style={styles.smallPrimaryBtn} onPress={() => setAddConditionOpen(true)}>
-            <Ionicons name="add" size={16} color="#FFFFFF" />
-            <Text style={styles.smallPrimaryBtnText}>Add</Text>
-          </Pressable>
-        </View>
-
-        {conditions.length === 0 ? (
-          <Text style={styles.emptyText}>No tracked conditions yet.</Text>
-        ) : (
-          conditions.map((cond) => (
-            <View key={cond.id} style={styles.condRow}>
-              <View style={[styles.colorSwatch, { backgroundColor: cond.color_hex }]} />
-              <View style={styles.flex}>
-                <Text style={styles.condName}>{cond.name}</Text>
-                <Text style={styles.condMeta}>Target: {formatConditionRange(cond)}</Text>
-              </View>
-              <Pressable onPress={() => handleDeleteCondition(cond)} hitSlop={8}>
-                <Ionicons name="trash-outline" size={19} color="#94A3B8" />
-              </Pressable>
-            </View>
-          ))
-        )}
-      </View>
-
-      <View style={styles.card}>
-        <View style={styles.emailHeader}>
-          <View style={styles.emailIconWrap}>
-            <Ionicons name="mail-outline" size={20} color="#0D9488" />
+          <Text style={styles.fieldLabel}>Timeframe</Text>
+          <View style={styles.pillRow}>
+            {PERIOD_OPTIONS.map((option) => {
+              const active = emailPeriod === option.key;
+              return (
+                <Pressable
+                  key={option.key}
+                  onPress={() => setEmailPeriod(option.key)}
+                  disabled={sendingEmail}
+                  style={[styles.periodChip, active && styles.periodChipActive]}
+                >
+                  <Text style={[styles.periodChipText, active && styles.periodChipTextActive]}>
+                    {option.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
-          <View style={styles.flex}>
-            <Text style={styles.sectionTitle}>Email Doctor Summary</Text>
-            <Text style={styles.sectionSub}>
-              Attach a PDF report for a specific period and send directly via mail.
-            </Text>
-          </View>
-        </View>
 
-        <Text style={styles.label}>Recipient Email</Text>
-        <TextInput
-          style={styles.input}
-          value={doctorEmail}
-          onChangeText={setDoctorEmail}
-          placeholder="doctor@example.com"
-          placeholderTextColor="#94A3B8"
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-
-        <Text style={styles.label}>Report Period</Text>
-        <View style={styles.periodGrid}>
-          {REPORT_PERIOD_OPTIONS.map((opt) => {
-            const active = emailPeriod === opt.key;
-            return (
-              <Pressable
-                key={opt.key}
-                style={[styles.periodTile, active && styles.periodTileActive]}
-                onPress={() => setEmailPeriod(opt.key)}
-              >
-                <Text style={[styles.periodTileText, active && styles.periodTileTextActive]}>
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <Pressable
-          style={[styles.primaryBtn, sendingEmail && styles.disabledBtn]}
-          onPress={handleSendEmailReport}
-          disabled={sendingEmail}
-        >
-          {sendingEmail ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <>
+          <Pressable
+            onPress={() => void handleSendOfficialEmail()}
+            disabled={sendingEmail}
+            style={[styles.primaryButton, sendingEmail && styles.buttonDisabled]}
+          >
+            {sendingEmail ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
               <Ionicons name="paper-plane-outline" size={18} color="#FFFFFF" />
-              <Text style={styles.primaryBtnText}>Send Report via Email</Text>
-            </>
-          )}
-        </Pressable>
-      </View>
+            )}
+            <Text style={styles.primaryButtonText}>
+              {sendingEmail ? 'Sending Report...' : 'Send Official Report Email'}
+            </Text>
+          </Pressable>
 
-      {editModalOpen ? (
-        <Modal
-          visible
-          transparent
-          animationType="slide"
-          onRequestClose={() => setEditModalOpen(false)}
-        >
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <Text style={styles.modalTitle}>Edit Profile</Text>
+          <Text style={styles.footnoteText}>
+            Note: On Resend&apos;s free tier without a verified domain, test emails can only be
+            delivered to the email address registered to your Resend account.
+          </Text>
+        </View>
 
-              <Text style={styles.label}>Full Name</Text>
-              <TextInput
-                style={styles.input}
-                value={editName}
-                onChangeText={setEditName}
-                placeholder="Full Name"
-                placeholderTextColor="#94A3B8"
-              />
+        {/* Doctor PDF Summary */}
+        <View style={styles.card}>
+          <View style={styles.cardHeaderRow}>
+            <View style={styles.cardIconWrap}>
+              <Ionicons name="document-text-outline" size={20} color="#0F766E" />
+            </View>
+            <View style={styles.cardTitleGroup}>
+              <Text style={styles.cardTitle}>Doctor PDF Summary</Text>
+              <Text style={styles.cardSubtitle}>
+                Generate a printable PDF summary to save or share.
+              </Text>
+            </View>
+          </View>
 
-              <Text style={styles.label}>Age</Text>
-              <TextInput
-                style={styles.input}
-                value={editAge}
-                onChangeText={setEditAge}
-                keyboardType="number-pad"
-                maxLength={3}
-              />
+          <Text style={styles.fieldLabel}>Timeframe</Text>
+          <View style={styles.pillRow}>
+            {PERIOD_OPTIONS.map((option) => {
+              const active = pdfPeriod === option.key;
+              return (
+                <Pressable
+                  key={option.key}
+                  onPress={() => setPdfPeriod(option.key)}
+                  disabled={generatingPdf}
+                  style={[styles.periodChip, active && styles.periodChipActive]}
+                >
+                  <Text style={[styles.periodChipText, active && styles.periodChipTextActive]}>
+                    {option.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
 
-              <Text style={styles.label}>Blood Group</Text>
-              <View style={styles.chipRow}>
-                {BLOOD_GROUPS.map((bg) => {
-                  const active = editBloodGroup === bg;
+          {conditions.length > 0 ? (
+            <>
+              <Text style={styles.fieldLabel}>Included Conditions</Text>
+              <View style={styles.pillRow}>
+                {conditions.map((cond) => {
+                  const selected = selectedConditionIds.includes(cond.id);
                   return (
                     <Pressable
-                      key={bg}
-                      style={[styles.bgChip, active && styles.bgChipActive]}
-                      onPress={() => setEditBloodGroup(bg)}
+                      key={cond.id}
+                      onPress={() => toggleConditionSelection(cond.id)}
+                      style={[styles.filterChip, selected && styles.filterChipActive]}
                     >
-                      <Text style={[styles.bgChipText, active && styles.bgChipTextActive]}>
-                        {bg}
+                      <View style={[styles.colorDot, { backgroundColor: cond.color_hex }]} />
+                      <Text
+                        style={[styles.filterChipText, selected && styles.filterChipTextActive]}
+                      >
+                        {cond.name}
                       </Text>
                     </Pressable>
                   );
                 })}
               </View>
+            </>
+          ) : null}
 
-              <Text style={styles.label}>Emergency Contact</Text>
+          <Pressable
+            onPress={() => void handleGeneratePdf()}
+            disabled={generatingPdf}
+            style={[styles.secondaryButton, generatingPdf && styles.buttonDisabled]}
+          >
+            {generatingPdf ? (
+              <ActivityIndicator size="small" color="#0F766E" />
+            ) : (
+              <Ionicons name="share-outline" size={18} color="#0F766E" />
+            )}
+            <Text style={styles.secondaryButtonText}>
+              {generatingPdf ? 'Preparing PDF...' : 'Generate & Share PDF'}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Patient Profile */}
+        <View style={styles.card}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Patient Profile</Text>
+            <Pressable onPress={openEditProfile} style={styles.linkButton}>
+              <Ionicons name="create-outline" size={16} color="#0F766E" />
+              <Text style={styles.linkButtonText}>Edit</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.profileRow}>
+            <Text style={styles.profileLabel}>Full Name</Text>
+            <Text style={styles.profileValue}>{user?.name || 'Not set'}</Text>
+          </View>
+          <View style={styles.profileRow}>
+            <Text style={styles.profileLabel}>Age</Text>
+            <Text style={styles.profileValue}>
+              {user?.age !== null && user?.age !== undefined ? `${user.age} years` : 'Not set'}
+            </Text>
+          </View>
+          <View style={styles.profileRow}>
+            <Text style={styles.profileLabel}>Blood Group</Text>
+            <Text style={styles.profileValue}>{user?.blood_group || 'Not set'}</Text>
+          </View>
+          <View style={[styles.profileRow, styles.profileRowLast]}>
+            <Text style={styles.profileLabel}>Emergency Contact</Text>
+            <Text style={styles.profileValue}>{user?.emergency_contact || 'Not set'}</Text>
+          </View>
+
+          <Pressable
+            onPress={handleSignOut}
+            disabled={loggingOut}
+            style={[styles.logoutButton, loggingOut && styles.buttonDisabled]}
+          >
+            <Ionicons name="log-out-outline" size={18} color="#B91C1C" />
+            <Text style={styles.logoutButtonText}>
+              {loggingOut ? 'Logging Out...' : 'Log Out'}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Tracked Conditions */}
+        <View style={styles.card}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Tracked Conditions</Text>
+            <Pressable onPress={() => setAddConditionOpen(true)} style={styles.linkButton}>
+              <Ionicons name="add-circle-outline" size={18} color="#0F766E" />
+              <Text style={styles.linkButtonText}>Add Condition</Text>
+            </Pressable>
+          </View>
+
+          {conditions.length === 0 ? (
+            <Text style={styles.emptyText}>
+              No conditions added yet. Tap &quot;Add Condition&quot; to start tracking.
+            </Text>
+          ) : (
+            conditions.map((cond, idx) => (
+              <View
+                key={cond.id}
+                style={[
+                  styles.conditionRow,
+                  idx === conditions.length - 1 && styles.profileRowLast,
+                ]}
+              >
+                <View style={styles.conditionInfo}>
+                  <View style={[styles.colorDotLarge, { backgroundColor: cond.color_hex }]} />
+                  <View style={styles.conditionTextWrap}>
+                    <Text style={styles.conditionName}>{cond.name}</Text>
+                    <Text style={styles.conditionRange}>
+                      Target: {formatConditionRange(cond)}
+                    </Text>
+                  </View>
+                </View>
+                <Pressable
+                  onPress={() => handleDeleteCondition(cond)}
+                  hitSlop={8}
+                  style={styles.iconActionButton}
+                >
+                  <Ionicons name="trash-outline" size={18} color="#94A3B8" />
+                </Pressable>
+              </View>
+            ))
+          )}
+        </View>
+      </ScrollView>
+
+      {editModalOpen ? (
+        <Modal
+          visible={editModalOpen}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setEditModalOpen(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>Edit Patient Profile</Text>
+
+              <Text style={styles.fieldLabel}>Full Name</Text>
+              <TextInput
+                style={styles.input}
+                value={editName}
+                onChangeText={setEditName}
+                placeholder="Your full name"
+                placeholderTextColor="#94A3B8"
+              />
+
+              <Text style={styles.fieldLabel}>Age</Text>
+              <TextInput
+                style={styles.input}
+                value={editAge}
+                onChangeText={setEditAge}
+                placeholder="e.g. 34"
+                placeholderTextColor="#94A3B8"
+                keyboardType="number-pad"
+              />
+
+              <Text style={styles.fieldLabel}>Blood Group</Text>
+              <TextInput
+                style={styles.input}
+                value={editBloodGroup}
+                onChangeText={setEditBloodGroup}
+                placeholder="e.g. O+"
+                placeholderTextColor="#94A3B8"
+                autoCapitalize="characters"
+              />
+
+              <Text style={styles.fieldLabel}>Emergency Contact</Text>
               <TextInput
                 style={styles.input}
                 value={editEmergencyContact}
                 onChangeText={setEditEmergencyContact}
-                placeholder="Name • Phone"
+                placeholder="Name & phone number"
                 placeholderTextColor="#94A3B8"
               />
 
               <View style={styles.modalActions}>
-                <Pressable style={styles.cancelBtn} onPress={() => setEditModalOpen(false)}>
-                  <Text style={styles.cancelBtnText}>Cancel</Text>
-                </Pressable>
                 <Pressable
-                  style={[styles.saveModalBtn, savingProfile && styles.disabledBtn]}
-                  onPress={handleSaveProfile}
+                  onPress={() => setEditModalOpen(false)}
+                  style={styles.modalCancelBtn}
                   disabled={savingProfile}
                 >
-                  <Text style={styles.saveModalBtnText}>
-                    {savingProfile ? 'Saving…' : 'Save'}
+                  <Text style={styles.modalCancelText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => void handleSaveProfile()}
+                  style={[styles.modalSaveBtn, savingProfile && styles.buttonDisabled]}
+                  disabled={savingProfile}
+                >
+                  <Text style={styles.modalSaveText}>
+                    {savingProfile ? 'Saving...' : 'Save Changes'}
                   </Text>
                 </Pressable>
               </View>
@@ -539,22 +690,46 @@ export default function ExportProfileScreen() {
         </Modal>
       ) : null}
 
-      {addConditionOpen ? (
+      {addConditionOpen && user ? (
         <AddConditionModal
-          visible
+          visible={addConditionOpen}
           onClose={() => setAddConditionOpen(false)}
-          onSubmit={handleAddCondition}
+          onSubmit={handleAddConditionSubmit}
         />
       ) : null}
-    </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F8FAFC' },
-  content: { padding: 16, paddingBottom: 36, gap: 16 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F8FAFC' },
-  flex: { flex: 1 },
+  safeArea: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+  },
+  centered: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+  },
+  container: {
+    padding: 16,
+    paddingBottom: 36,
+    gap: 16,
+  },
+  headerBlock: {
+    marginBottom: 4,
+  },
+  screenTitle: {
+    fontSize: 24,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  screenSubtitle: {
+    fontSize: 14,
+    color: '#64748B',
+    marginTop: 4,
+  },
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
@@ -562,173 +737,294 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
-  headerRow: {
+  cardHeaderRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  sectionTitle: { fontSize: 17, fontWeight: '700', color: '#0F172A' },
-  sectionSub: { fontSize: 13, color: '#64748B', marginTop: 3 },
-  label: { fontSize: 13, fontWeight: '600', color: '#334155', marginTop: 12, marginBottom: 6 },
-  periodRow: {
-    flexDirection: 'row',
-    backgroundColor: '#F1F5F9',
-    borderRadius: 11,
-    padding: 3,
-    gap: 4,
-  },
-  periodBtn: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
-  periodBtnActive: { backgroundColor: '#FFFFFF' },
-  periodText: { fontSize: 12, fontWeight: '600', color: '#64748B' },
-  periodTextActive: { color: '#0F172A' },
-  checkList: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  checkChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  checkChipActive: { backgroundColor: '#F0FDFA', borderColor: '#0D9488' },
-  checkText: { fontSize: 13, fontWeight: '600', color: '#475569' },
-  checkTextActive: { color: '#0F766E' },
-  primaryBtn: {
-    marginTop: 14,
-    backgroundColor: '#0D9488',
-    borderRadius: 12,
-    paddingVertical: 13,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  disabledBtn: { opacity: 0.7 },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
-  outlineBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 9,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-  },
-  outlineBtnText: { fontSize: 13, fontWeight: '600', color: '#334155' },
-  profileGrid: { gap: 10 },
-  profileCell: {
-    backgroundColor: '#F8FAFC',
-    borderRadius: 10,
-    padding: 11,
-    borderWidth: 1,
-    borderColor: '#F1F5F9',
-  },
-  metaLabel: { fontSize: 11, fontWeight: '600', color: '#64748B', marginBottom: 2 },
-  metaValue: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  logoutBtn: {
-    marginTop: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    borderRadius: 11,
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#FECACA',
-  },
-  logoutBtnText: { fontSize: 14, fontWeight: '700', color: '#B91C1C' },
-  smallPrimaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#0D9488',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 9,
-  },
-  smallPrimaryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
-  emptyText: { fontSize: 13, color: '#64748B', textAlign: 'center', paddingVertical: 12 },
-  condRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 12,
-    paddingVertical: 11,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
+    marginBottom: 14,
   },
-  colorSwatch: { width: 14, height: 14, borderRadius: 7 },
-  condName: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  condMeta: { fontSize: 12, color: '#64748B', marginTop: 2 },
-  emailHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 4 },
-  emailIconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 11,
+  cardIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
     backgroundColor: '#F0FDFA',
-    alignItems: 'center',
     justifyContent: 'center',
+    alignItems: 'center',
+  },
+  cardTitleGroup: {
+    flex: 1,
+  },
+  cardTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  cardSubtitle: {
+    fontSize: 13,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 8,
+    marginTop: 4,
   },
   input: {
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 11,
+    borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 11,
     fontSize: 15,
     color: '#0F172A',
+    marginBottom: 12,
   },
-  periodGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  periodTile: {
-    width: '48%',
-    paddingVertical: 10,
+  pillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 14,
+  },
+  periodChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  periodChipActive: {
+    backgroundColor: '#0F766E',
+    borderColor: '#0F766E',
+  },
+  periodChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  periodChipTextActive: {
+    color: '#FFFFFF',
+  },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
     borderRadius: 10,
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    alignItems: 'center',
   },
-  periodTileActive: { backgroundColor: '#F0FDFA', borderColor: '#0D9488' },
-  periodTileText: { fontSize: 13, fontWeight: '600', color: '#475569' },
-  periodTileTextActive: { color: '#0F766E' },
-  modalBackdrop: {
+  filterChipActive: {
+    backgroundColor: '#F0FDFA',
+    borderColor: '#0F766E',
+  },
+  filterChipText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#475569',
+  },
+  filterChipTextActive: {
+    color: '#0F766E',
+    fontWeight: '600',
+  },
+  colorDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  colorDotLarge: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  primaryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#0F766E',
+    borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+  },
+  primaryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  secondaryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#99F6E4',
+    borderRadius: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+  },
+  secondaryButtonText: {
+    color: '#0F766E',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  buttonDisabled: {
+    opacity: 0.6,
+  },
+  footnoteText: {
+    marginTop: 10,
+    fontSize: 12,
+    lineHeight: 17,
+    color: '#64748B',
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  linkButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  linkButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0F766E',
+  },
+  profileRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  profileRowLast: {
+    borderBottomWidth: 0,
+  },
+  profileLabel: {
+    fontSize: 14,
+    color: '#64748B',
+  },
+  profileValue: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0F172A',
+    maxWidth: '60%',
+    textAlign: 'right',
+  },
+  logoutButton: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  logoutButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#B91C1C',
+  },
+  conditionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  conditionInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+  },
+  conditionTextWrap: {
+    flex: 1,
+  },
+  conditionName: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  conditionRange: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  iconActionButton: {
+    padding: 6,
+  },
+  emptyText: {
+    fontSize: 14,
+    color: '#64748B',
+    paddingVertical: 8,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'center',
     padding: 20,
   },
-  modalCard: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 20 },
-  modalTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A', marginBottom: 4 },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  bgChip: {
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 9,
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 20,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 14,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 8,
+  },
+  modalCancelBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 10,
     backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
   },
-  bgChipActive: { backgroundColor: '#CCFBF1', borderColor: '#0D9488' },
-  bgChipText: { fontSize: 13, fontWeight: '600', color: '#475569' },
-  bgChipTextActive: { color: '#0F766E' },
-  modalActions: { flexDirection: 'row', gap: 10, marginTop: 18 },
-  cancelBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 11,
-    backgroundColor: '#F1F5F9',
-    alignItems: 'center',
+  modalCancelText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#475569',
   },
-  cancelBtnText: { fontSize: 14, fontWeight: '600', color: '#334155' },
-  saveModalBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 11,
-    backgroundColor: '#0D9488',
-    alignItems: 'center',
+  modalSaveBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+    backgroundColor: '#0F766E',
   },
-  saveModalBtnText: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
+  modalSaveText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
 });
