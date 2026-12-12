@@ -85,7 +85,7 @@ export function MobileAppPreview({
   const [formError, setFormError] = useState<string | null>(null);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [isProUser, setIsProUser] = useState<boolean>(() => isCachedProEmail(summary.activeUser?.email));
-  React.useEffect(() => {
+  useEffect(() => {
     setIsProUser(isCachedProEmail(summary.activeUser?.email));
   }, [summary.activeUser?.email]);
   const handleRequestUpgrade = () => {
