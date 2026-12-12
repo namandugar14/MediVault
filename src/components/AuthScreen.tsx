@@ -1,3 +1,4 @@
+import { LegalInfoSection } from './LegalInfoSection';
 import React, { useState } from 'react';
 import { Eye, EyeOff, HeartPulse, Loader2, MailCheck } from 'lucide-react';
 import {
@@ -405,6 +406,7 @@ export function AuthScreen({ onLogin, onRegister, onResetPassword }: AuthScreenP
             )}
           </button>
         </form>
+        <LegalInfoSection variant="footer" />
       </div>
     </div>
   );

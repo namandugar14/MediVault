@@ -27,6 +27,7 @@ import { DoctorExportCard } from './DoctorExportCard';
 import { EmailDoctorCard } from './EmailDoctorCard';
 import { isCachedProEmail } from '../lib/supabaseClient';
 import { MediVaultProCard } from './MediVaultProCard';
+import { LegalInfoSection } from './LegalInfoSection';
 import { ReportsVaultTab } from './ReportsVaultTab';
 import { VitalsLogTab } from './VitalsLogTab';
 
@@ -458,6 +459,8 @@ export function MobileAppPreview({
                     summary={summary}
                     onSaveDoctorEmail={onSaveDoctorEmail}
                   />
+                                  {/* Card 4: About, Privacy & Policies */}
+                  <LegalInfoSection variant="card" />
                 </>
               )}
             </main>
