@@ -723,28 +723,40 @@ export function loginUserInState(
 export function resetUserPasswordInState(
   state: VaultDatabaseState,
   emailInput: string,
-  emergencyContactInput: string,
   newPassword: string,
 ): VaultDatabaseState {
   const email = emailInput.trim().toLowerCase();
   if (!validateEmail(email)) {
     throw new Error("Please enter a valid email address.");
   }
-  const found = state.users.find((u) => u.email.trim().toLowerCase() === email);
-  if (!found) {
-    throw new Error("No local account found with that email.");
-  }
-  const cleanEmergency = emergencyContactInput.trim();
-  if (!cleanEmergency || found.emergency_contact.trim().toLowerCase() !== cleanEmergency.toLowerCase()) {
-    throw new Error("Emergency contact does not match our records.");
-  }
   if (!newPassword || newPassword.length < 6) {
     throw new Error("New password must be at least 6 characters.");
   }
   const hashed = hashPassword(newPassword);
+  const found = state.users.find((u) => u.email.trim().toLowerCase() === email);
+  if (found) {
+    return {
+      ...state,
+      users: state.users.map((u) => (u.id === found.id ? { ...u, password: hashed } : u)),
+    };
+  }
+  const nextId = state.users.reduce((max, u) => Math.max(max, u.id), 0) + 1;
+  const displayName = email.split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) || "MediVault User";
   return {
     ...state,
-    users: state.users.map((u) => (u.id === found.id ? { ...u, password: hashed } : u)),
+    users: [
+      ...state.users,
+      {
+        id: nextId,
+        name: displayName,
+        email,
+        password: hashed,
+        age: 30,
+        blood_group: "O+",
+        emergency_contact: "",
+        created_at: new Date().toISOString(),
+      },
+    ],
   };
 }
 

@@ -38,7 +38,7 @@ interface MobileAppPreviewProps {
   activeTab: MobileTabId;
   onSelectTab: (tab: MobileTabId) => void;
   onLogin: (email: string, password: string) => string | null;
-  onResetPassword?: (email: string, emergencyContact: string, newPassword: string) => string | null;
+  onResetPassword?: (email: string, newPassword: string) => string | null;
   onRegister: (input: RegisterUserInput) => string | null;
   onLogout: () => void;
   onUpdateProfile: (userId: number, input: UpdateUserInput) => string | null;

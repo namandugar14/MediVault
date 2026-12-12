@@ -70,9 +70,9 @@ export default function App() {
     }
   }, [vaultState]);
 
-  const handleResetPassword = useCallback((email: string, emergencyContact: string, newPassword: string): string | null => {
+  const handleResetPassword = useCallback((email: string, newPassword: string): string | null => {
     try {
-      const next = resetUserPasswordInState(vaultState, email, emergencyContact, newPassword);
+      const next = resetUserPasswordInState(vaultState, email, newPassword);
       saveVaultState(next);
       setVaultState(next);
       return null;
