@@ -132,8 +132,7 @@ export async function fetchUpgradeStatus(fallbackEmail?: string): Promise<Upgrad
 
   // Local fallback when Supabase env vars are not configured in preview
   const records = readLocalRequests();
-  const normalizedEmail = fallbackEmail?.trim().toLowerCase() ?? '';
-  const scoped = normalizedEmail
+    const scoped = normalizedEmail
     ? records.filter((r) => r.email.toLowerCase() === normalizedEmail)
     : records;
   const approvedRow = scoped.find((r) => r.status === 'approved');
