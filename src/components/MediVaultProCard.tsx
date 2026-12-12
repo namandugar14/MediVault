@@ -1,48 +1,107 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Clock, QrCode, Sparkles } from 'lucide-react';
-import { fetchUpgradeStatus } from '../lib/supabaseClient';
-import { PRO_AMOUNT, type UpgradeRequestRecord } from '../lib/upiUpgrade';
-import { UpiUpgradeModal } from './UpiUpgradeModal';
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { CheckCircle2, Clock, Loader2, QrCode, Sparkles } from "lucide-react";
+import { fetchUpgradeStatus, isCachedProEmail, setCachedProEmail, supabase } from "../lib/supabaseClient";
+import { PRO_AMOUNT, type UpgradeRequestRecord } from "../lib/upiUpgrade";
+import { UpiUpgradeModal } from "./UpiUpgradeModal";
 
 interface MediVaultProCardProps {
   userEmail?: string;
+  onProUnlocked?: () => void;
 }
 
-export function MediVaultProCard({ userEmail = '' }: MediVaultProCardProps) {
-  const [isPro, setIsPro] = useState(false);
+export function MediVaultProCard({ userEmail = "", onProUnlocked }: MediVaultProCardProps) {
+  const [isPro, setIsPro] = useState<boolean>(() => isCachedProEmail(userEmail));
   const [latestRequest, setLatestRequest] = useState<UpgradeRequestRecord | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isReloadingPro, setIsReloadingPro] = useState(false);
+  const wasProRef = useRef<boolean>(isCachedProEmail(userEmail));
+
+  const triggerProReload = useCallback(() => {
+    if (userEmail) setCachedProEmail(userEmail, true);
+    setIsReloadingPro(true);
+    onProUnlocked?.();
+    window.setTimeout(() => {
+      window.location.reload();
+    }, 1200);
+  }, [userEmail, onProUnlocked]);
 
   const loadProStatus = useCallback(async () => {
+    if (!userEmail) return;
     const snapshot = await fetchUpgradeStatus(userEmail);
-    setIsPro(snapshot.isPro);
     setLatestRequest(snapshot.latestRequest);
-  }, [userEmail]);
+
+    if (snapshot.isPro) {
+      setIsPro(true);
+      if (!wasProRef.current) {
+        wasProRef.current = true;
+        triggerProReload();
+      }
+    } else {
+      setIsPro(false);
+    }
+  }, [userEmail, triggerProReload]);
 
   useEffect(() => {
+    wasProRef.current = isCachedProEmail(userEmail);
+    setIsPro(wasProRef.current);
     void loadProStatus();
-  }, [loadProStatus]);
+  }, [userEmail, loadProStatus]);
 
-  const isPending = !isPro && latestRequest?.status === 'pending';
+  useEffect(() => {
+    if (!userEmail || isPro) return;
+    const interval = window.setInterval(() => {
+      void loadProStatus();
+    }, 4000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void loadProStatus();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    const channel = supabase
+      ?.channel(`pro-upgrade-${userEmail.toLowerCase()}`)
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "pro_upgrade_requests" },
+        () => {
+          void loadProStatus();
+        },
+      )
+      .subscribe();
+
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (channel && supabase) {
+        void supabase.removeChannel(channel);
+      }
+    };
+  }, [userEmail, isPro, loadProStatus]);
+
+  const isPending = !isPro && latestRequest?.status === "pending";
 
   return (
     <>
       <div
         className={`rounded-2xl p-4 border space-y-3 ${
           isPro
-            ? 'bg-emerald-50 border-emerald-200'
-            : 'bg-amber-50/80 border-amber-200'
+            ? "bg-emerald-50 border-emerald-200"
+            : "bg-amber-50/80 border-amber-200"
         }`}
       >
         <div className="flex items-start gap-3">
           <div
             className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
               isPro
-                ? 'bg-emerald-100 text-emerald-700'
-                : 'bg-amber-100 text-amber-700'
+                ? "bg-emerald-100 text-emerald-700"
+                : "bg-amber-100 text-amber-700"
             }`}
           >
-            {isPro ? (
+            {isReloadingPro ? (
+              <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+            ) : isPro ? (
               <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
             ) : isPending ? (
               <Clock className="w-5 h-5" aria-hidden="true" />
@@ -70,11 +129,13 @@ export function MediVaultProCard({ userEmail = '' }: MediVaultProCardProps) {
             </div>
 
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              {isPro
-                ? 'All premium clinical PDF packets, unlimited condition tracking, and automated email summaries are unlocked.'
-                : isPending
-                  ? `UTR ${latestRequest?.utr_number} submitted. MediVault Pro unlocks as soon as payment is confirmed.`
-                  : 'Unlock unlimited tracked conditions, priority PDF doctor summaries, and automated email reports.'}
+              {isReloadingPro
+                ? "Payment approved! Reloading MediVault Pro with all features unlocked..."
+                : isPro
+                  ? "All premium clinical PDF packets, unlimited condition tracking, and automated email summaries are unlocked."
+                  : isPending
+                    ? `UTR ${latestRequest?.utr_number} submitted. Checking for approval automatically...`
+                    : "Unlock unlimited tracked conditions, priority PDF doctor summaries, and automated email reports."}
             </p>
           </div>
         </div>
@@ -108,8 +169,14 @@ export function MediVaultProCard({ userEmail = '' }: MediVaultProCardProps) {
           void loadProStatus();
         }}
         onStatusChange={(next) => {
-          setIsPro(next.isPro);
           setLatestRequest(next.latestRequest);
+          if (next.isPro && !wasProRef.current) {
+            wasProRef.current = true;
+            setIsPro(true);
+            triggerProReload();
+          } else {
+            setIsPro(next.isPro);
+          }
         }}
       />
     </>

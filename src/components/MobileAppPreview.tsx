@@ -25,6 +25,7 @@ import { AuthScreen } from './AuthScreen';
 import { DashboardTab } from './DashboardTab';
 import { DoctorExportCard } from './DoctorExportCard';
 import { EmailDoctorCard } from './EmailDoctorCard';
+import { isCachedProEmail } from '../lib/supabaseClient';
 import { MediVaultProCard } from './MediVaultProCard';
 import { ReportsVaultTab } from './ReportsVaultTab';
 import { VitalsLogTab } from './VitalsLogTab';
@@ -145,6 +146,11 @@ export function MobileAppPreview({
               <h1 className="text-base font-bold tracking-tight text-slate-900 truncate">
                 {currentTabMeta.title}
               </h1>
+              {isCachedProEmail(summary.activeUser.email) && (
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-bold shrink-0">
+                  PRO
+                </span>
+              )}
             </header>
 
             {/* Scrollable Screen Body */}

@@ -48,37 +48,85 @@ export interface UpgradeStatusSnapshot {
   latestRequest: UpgradeRequestRecord | null;
 }
 
+const PRO_CACHE_KEY = "medivault_web_pro_active_emails_v1";
+
+function readCachedProEmails(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(PRO_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setCachedProEmail(email: string, active: boolean): void {
+  if (typeof window === "undefined" || !email) return;
+  const normalized = email.trim().toLowerCase();
+  try {
+    const existing = new Set(readCachedProEmails());
+    if (active) existing.add(normalized);
+    else existing.delete(normalized);
+    window.localStorage.setItem(PRO_CACHE_KEY, JSON.stringify([...existing]));
+  } catch {}
+}
+
+export function isCachedProEmail(email?: string): boolean {
+  if (!email) return false;
+  return readCachedProEmails().includes(email.trim().toLowerCase());
+}
+
 export async function fetchUpgradeStatus(fallbackEmail?: string): Promise<UpgradeStatusSnapshot> {
+  const normalizedEmail = fallbackEmail?.trim().toLowerCase() ?? "";
+
   if (supabase) {
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const session = sessionData?.session ?? null;
       const cloudUser = session?.user ?? null;
+      const effectiveEmail = (cloudUser?.email ?? normalizedEmail).trim().toLowerCase();
 
-      let isPro = cloudUser?.user_metadata?.is_pro === true;
+      let isPro = cloudUser?.user_metadata?.is_pro === true || isCachedProEmail(effectiveEmail);
       let latestRequest: UpgradeRequestRecord | null = null;
+      let list: UpgradeRequestRecord[] = [];
 
       if (cloudUser) {
         const { data: rows } = await supabase
-          .from('pro_upgrade_requests')
-          .select('id, user_id, email, amount, utr_number, status, created_at')
-          .eq('user_id', cloudUser.id)
-          .order('created_at', { ascending: false })
+          .from("pro_upgrade_requests")
+          .select("id, user_id, email, amount, utr_number, status, created_at")
+          .eq("user_id", cloudUser.id)
+          .order("created_at", { ascending: false })
           .limit(10);
+        if (rows) list = rows as UpgradeRequestRecord[];
+      }
 
-        const list = (rows ?? []) as UpgradeRequestRecord[];
-        const approvedRow = list.find((row) => row.status === 'approved');
-        if (approvedRow) {
-          isPro = true;
-          latestRequest = approvedRow;
-        } else {
-          latestRequest = list[0] ?? null;
-        }
+      if (list.length === 0 && effectiveEmail) {
+        const { data: emailRows } = await supabase
+          .from("pro_upgrade_requests")
+          .select("id, user_id, email, amount, utr_number, status, created_at")
+          .ilike("email", effectiveEmail)
+          .order("created_at", { ascending: false })
+          .limit(10);
+        if (emailRows) list = emailRows as UpgradeRequestRecord[];
+      }
+
+      const approvedRow = list.find((row) => row.status === "approved");
+      if (approvedRow) {
+        isPro = true;
+        latestRequest = approvedRow;
+        if (effectiveEmail) setCachedProEmail(effectiveEmail, true);
+      } else {
+        latestRequest = list[0] ?? null;
       }
 
       return { session, isPro, latestRequest };
     } catch {
-      return { session: null, isPro: false, latestRequest: null };
+      return {
+        session: null,
+        isPro: isCachedProEmail(normalizedEmail),
+        latestRequest: null,
+      };
     }
   }
 
