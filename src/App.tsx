@@ -1,3 +1,4 @@
+import { supabase } from "./lib/supabaseClient";
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   MobileAppPreview,
@@ -50,6 +51,13 @@ export default function App() {
     try {
       const result = registerUserInState(vaultState, input);
       saveVaultState(result.state);
+  if (supabase) {
+    void supabase.auth.signUp({
+      email: input.email.trim().toLowerCase(),
+      password: input.password,
+      options: { data: { full_name: input.name.trim() } },
+    });
+  }
       setVaultState(result.state);
       setActiveTab("index");
       return null;
