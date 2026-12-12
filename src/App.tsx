@@ -69,6 +69,12 @@ export default function App() {
   const handleLogin = useCallback((email: string, password: string): string | null => {
     try {
       const result = loginUserInState(vaultState, email, password);
+      if (supabase) {
+        void supabase.auth.signInWithPassword({
+          email: email.trim().toLowerCase(),
+          password,
+        });
+      }
       saveVaultState(result.state);
       setVaultState(result.state);
       setActiveTab("index");
@@ -91,6 +97,7 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     setVaultState((prev) => {
+      if (supabase) void supabase.auth.signOut();
       const next = logoutUserInState(prev);
       saveVaultState(next);
       return next;
