@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Download, Eye, Loader2, Mail, Printer, X } from "lucide-react";
+import { CheckCircle2, Download, Eye, Loader2, Lock, Mail, Printer, Sparkles, X } from "lucide-react";
 import { validateEmail, type DatabaseSummary } from "../lib/medivaultStore";
 import {
   buildReportFileName,
@@ -12,10 +12,12 @@ import { supabase } from "../lib/supabaseClient";
 
 interface EmailDoctorCardProps {
   summary: DatabaseSummary;
+  isPro?: boolean;
+  onRequestUpgrade?: () => void;
   onSaveDoctorEmail: (email: string) => string | null;
 }
 
-export function EmailDoctorCard({ summary, onSaveDoctorEmail }: EmailDoctorCardProps) {
+export function EmailDoctorCard({ summary, isPro = false, onRequestUpgrade, onSaveDoctorEmail }: EmailDoctorCardProps) {
   const [recipientEmail, setRecipientEmail] = useState(summary.savedDoctorEmail);
   const [rangeKey, setRangeKey] = useState<DoctorReportRangeKey>("30D");
   const [isSending, setIsSending] = useState(false);
@@ -204,9 +206,22 @@ export function EmailDoctorCard({ summary, onSaveDoctorEmail }: EmailDoctorCardP
           </div>
         )}
 
-        <button type="submit" disabled={isSending} className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-70 text-white text-sm font-semibold transition-colors cursor-pointer">
-          {isSending ? (<><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />Sending Email...</>) : (<><Mail className="w-4 h-4" aria-hidden="true" />Send Report via Email</>)}
-        </button>
+        {isPro ? (
+          <button type="submit" disabled={isSending} className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-70 text-white text-sm font-semibold transition-colors cursor-pointer">
+            {isSending ? (<><Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />Sending Email...</>) : (<><Mail className="w-4 h-4" aria-hidden="true" />Send Report via Email</>)}
+          </button>
+        ) : (
+          <div className="space-y-2">
+            <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>Direct automated email delivery is a <strong>MediVault Pro</strong> feature. Free users can use Preview &amp; Open Mail App.</span>
+            </div>
+            <button type="button" onClick={() => onRequestUpgrade?.()} className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer">
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+              Unlock Direct Doctor Emails — ₹199
+            </button>
+          </div>
+        )}
       </form>
 
       {composedModal && (

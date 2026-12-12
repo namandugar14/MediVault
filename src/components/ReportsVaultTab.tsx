@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
   FileText,
+  Lock,
   Image as ImageIcon,
   Share2,
   Trash2,
@@ -17,6 +18,8 @@ import type {
 interface ReportsVaultTabProps {
   conditions: ConditionRecord[];
   documents: MedicalDocumentWithCondition[];
+  isPro?: boolean;
+  onRequestUpgrade?: () => void;
   onAddMedicalDocument: (input: AddMedicalDocumentInput) => string | null;
   onDeleteMedicalDocument: (docId: number) => void;
 }
@@ -41,9 +44,12 @@ function getTodayIsoDate(): string {
 export function ReportsVaultTab({
   conditions,
   documents,
+  isPro = false,
+  onRequestUpgrade,
   onAddMedicalDocument,
   onDeleteMedicalDocument,
 }: ReportsVaultTabProps) {
+  const isAtFreeVaultLimit = !isPro && documents.length >= 3;
   const [filter, setFilter] = useState<VaultFilter>('all');
   const [draft, setDraft] = useState<DraftUpload | null>(null);
   const [title, setTitle] = useState('');
@@ -120,6 +126,11 @@ export function ReportsVaultTab({
     if (!draft) return;
     setFormError(null);
 
+    if (isAtFreeVaultLimit) {
+      setErrorMessage("Free plan allows up to 3 uploaded reports. Upgrade to MediVault Pro for unlimited storage.");
+      onRequestUpgrade?.();
+      return;
+    }
     const error = onAddMedicalDocument({
       condition_id: linkedConditionId,
       title,

@@ -84,6 +84,13 @@ export function MobileAppPreview({
   const [emergencyContact, setEmergencyContact] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [isProUser, setIsProUser] = useState<boolean>(() => isCachedProEmail(summary.activeUser?.email));
+  React.useEffect(() => {
+    setIsProUser(isCachedProEmail(summary.activeUser?.email));
+  }, [summary.activeUser?.email]);
+  const handleRequestUpgrade = () => {
+    onSelectTab("export");
+  };
   const [isAddConditionOpen, setIsAddConditionOpen] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
 
@@ -174,6 +181,8 @@ export function MobileAppPreview({
 
               {activeTab === 'vault' && (
                 <ReportsVaultTab
+                  isPro={isProUser}
+                  onRequestUpgrade={handleRequestUpgrade}
                   conditions={summary.conditions}
                   documents={summary.medicalDocuments}
                   onAddMedicalDocument={onAddMedicalDocument}
@@ -184,10 +193,10 @@ export function MobileAppPreview({
               {activeTab === 'export' && (
                 <>
                   {/* Card 0: MediVault Pro (Direct UPI ₹199) */}
-                  <MediVaultProCard userEmail={summary.activeUser.email} />
+                  <MediVaultProCard userEmail={summary.activeUser.email} onProUnlocked={() => setIsProUser(true)} />
 
                   {/* Card 1: Doctor PDF Summary */}
-                  <DoctorExportCard summary={summary} />
+                  <DoctorExportCard summary={summary} isPro={isProUser} onRequestUpgrade={handleRequestUpgrade} />
 
                   {/* Card 2: Patient Profile */}
                   <div className="bg-white rounded-2xl p-4 border border-slate-200">
@@ -442,6 +451,8 @@ export function MobileAppPreview({
 
                   {/* Card 4: Email Doctor Summary */}
                   <EmailDoctorCard
+                    isPro={isProUser}
+                    onRequestUpgrade={handleRequestUpgrade}
                     summary={summary}
                     onSaveDoctorEmail={onSaveDoctorEmail}
                   />
@@ -484,6 +495,8 @@ export function MobileAppPreview({
             {/* Add Condition Modal Overlay */}
             {isAddConditionOpen && (
               <AddConditionDrawer
+                isPro={isProUser}
+                onRequestUpgrade={handleRequestUpgrade}
                 existingConditions={summary.conditions}
                 onClose={() => setIsAddConditionOpen(false)}
                 onAddCondition={(input) => onAddCondition(summary.activeUser!.id, input)}

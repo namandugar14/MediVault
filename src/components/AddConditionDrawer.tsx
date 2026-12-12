@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Plus, X } from 'lucide-react';
+import { Check, Lock, Plus, Sparkles, X } from 'lucide-react';
 import {
   CONDITION_COLOR_PALETTE,
   CONDITION_PRESETS,
@@ -12,6 +12,8 @@ import {
 
 interface AddConditionDrawerProps {
   existingConditions: ConditionRecord[];
+  isPro?: boolean;
+  onRequestUpgrade?: () => void;
   onClose: () => void;
   onAddCondition: (input: CreateConditionInput) => string | null;
 }
@@ -31,9 +33,12 @@ const COLOR_LABELS: ReadonlyArray<string> = [
 
 export function AddConditionDrawer({
   existingConditions,
+  isPro = false,
+  onRequestUpgrade,
   onClose,
   onAddCondition,
 }: AddConditionDrawerProps) {
+  const isAtFreeConditionLimit = !isPro && existingConditions.length >= 2;
   const [activeTab, setActiveTab] = useState<DrawerTab>('templates');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -57,6 +62,7 @@ export function AddConditionDrawer({
 
   const handleAddPreset = (preset: ConditionTemplate) => {
     setErrorMessage(null);
+    if (isAtFreeConditionLimit) { setErrorMessage("Free plan supports up to 2 conditions. Upgrade to MediVault Pro for unlimited tracking."); return; }
     const err = onAddCondition({
       name: preset.name,
       metric_type: preset.metric_type,
@@ -165,7 +171,33 @@ export function AddConditionDrawer({
         </div>
       </div>
 
-      {errorMessage && (
+      {isAtFreeConditionLimit && (
+          <div className="mx-5 mt-4 rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="text-xs text-amber-900">
+                <p className="font-bold">Free Plan Limit Reached (2 / 2 Conditions)</p>
+                <p className="mt-0.5 text-amber-800">
+                  Upgrade to MediVault Pro (₹199 one-time) to track unlimited health conditions.
+                </p>
+              </div>
+            </div>
+            {onRequestUpgrade && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onRequestUpgrade();
+                }}
+                className="w-full py-2 px-3 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                Upgrade to MediVault Pro — ₹199
+              </button>
+            )}
+          </div>
+        )}
+        {errorMessage && (
         <div
           role="alert"
           className="mx-3.5 mt-2.5 rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-medium text-red-700"

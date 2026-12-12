@@ -3,6 +3,7 @@ import {
   Check,
   Download,
   FileText,
+  Lock,
   Loader2,
   Printer,
   X,
@@ -18,9 +19,11 @@ import {
 
 interface DoctorExportCardProps {
   summary: DatabaseSummary;
+  isPro?: boolean;
+  onRequestUpgrade?: () => void;
 }
 
-export function DoctorExportCard({ summary }: DoctorExportCardProps) {
+export function DoctorExportCard({ summary, isPro = false, onRequestUpgrade }: DoctorExportCardProps) {
   const [rangeKey, setRangeKey] = useState<DoctorReportRangeKey>('30D');
   const [selectedConditionIds, setSelectedConditionIds] = useState<number[]>(() =>
     summary.conditions.map((c) => c.id),
@@ -154,7 +157,16 @@ export function DoctorExportCard({ summary }: DoctorExportCardProps) {
               <button
                 key={option.key}
                 type="button"
-                onClick={() => setRangeKey(option.key)}
+                onClick={() => {
+                  const locked = !isPro && (option.key === "90D" || option.key === "ALL");
+                  if (locked) {
+                    setErrorMessage("Last 90 Days & All History PDF exports require MediVault Pro.");
+                    onRequestUpgrade?.();
+                    return;
+                  }
+                  setErrorMessage(null);
+                  setRangeKey(option.key);
+                }}
                 aria-pressed={active}
                 className={`px-2.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer border ${
                   active
@@ -162,7 +174,7 @@ export function DoctorExportCard({ summary }: DoctorExportCardProps) {
                     : 'bg-[#F8FAFC] text-slate-700 border-slate-200 hover:border-slate-300'
                 }`}
               >
-                {option.label}
+                {option.label}{!isPro && (option.key === "90D" || option.key === "ALL") ? " 🔒" : ""}
               </button>
             );
           })}
