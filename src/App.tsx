@@ -47,31 +47,27 @@ export default function App() {
 
   const handleRegister = useCallback((input: RegisterUserInput): string | null => {
     try {
-      setVaultState((prev) => {
-        const result = registerUserInState(prev, input);
-        saveVaultState(result.state);
-        return result.state;
-      });
-      setActiveTab('index');
+      const result = registerUserInState(vaultState, input);
+      saveVaultState(result.state);
+      setVaultState(result.state);
+      setActiveTab("index");
       return null;
     } catch (error) {
-      return error instanceof Error ? error.message : 'Unable to create account.';
+      return error instanceof Error ? error.message : "Unable to create account.";
     }
-  }, []);
+  }, [vaultState]);
 
   const handleLogin = useCallback((email: string, password: string): string | null => {
     try {
-      setVaultState((prev) => {
-        const result = loginUserInState(prev, email, password);
-        saveVaultState(result.state);
-        return result.state;
-      });
-      setActiveTab('index');
+      const result = loginUserInState(vaultState, email, password);
+      saveVaultState(result.state);
+      setVaultState(result.state);
+      setActiveTab("index");
       return null;
     } catch (error) {
-      return error instanceof Error ? error.message : 'Invalid email or password.';
+      return error instanceof Error ? error.message : "Invalid email or password.";
     }
-  }, []);
+  }, [vaultState]);
 
   const handleLogout = useCallback(() => {
     setVaultState((prev) => {
