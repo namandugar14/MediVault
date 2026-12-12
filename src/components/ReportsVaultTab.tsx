@@ -127,7 +127,7 @@ export function ReportsVaultTab({
     setFormError(null);
 
     if (isAtFreeVaultLimit) {
-      setErrorMessage("Free plan allows up to 3 uploaded reports. Upgrade to MediVault Pro for unlimited storage.");
+      setFormError("Free plan allows up to 3 uploaded reports. Upgrade to MediVault Pro for unlimited storage.");
       onRequestUpgrade?.();
       return;
     }
