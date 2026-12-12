@@ -44,28 +44,6 @@ function sanitizeReportHtml(rawHtml: string): string {
     .replace(/javascript:/gi, '');
 }
 
-async function verifyAuthenticatedUser(req: Request): Promise<boolean> {
-  const supabaseUrl = Deno.env.get('SUPABASE_URL');
-  const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY');
-  if (!supabaseUrl || !supabaseAnonKey) return true;
-
-  const authHeader = req.headers.get('Authorization') ?? '';
-  if (!authHeader.startsWith('Bearer ')) return false;
-
-  try {
-    const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
-      method: 'GET',
-      headers: {
-        Authorization: authHeader,
-        apikey: supabaseAnonKey,
-      },
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -73,11 +51,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (req.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed.' }, 405);
-  }
-
-  const isAuthenticated = await verifyAuthenticatedUser(req);
-  if (!isAuthenticated) {
-    return jsonResponse({ error: 'Please sign in before sending a health report email.' }, 401);
   }
 
   let payload: SendReportRequest;
@@ -133,7 +106,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     if (!brevoRes.ok) {
       return jsonResponse(
         { error: brevoData.message || 'Failed to send email via Brevo.' },
-        brevoRes.status >= 400 && brevoRes.status < 600 ? brevoRes.status : 502
+        brevoRes.status >= 400 && brevoRes.status < 600 ? brevoRes.status : 502,
       );
     }
 
