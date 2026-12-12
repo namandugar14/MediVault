@@ -1,0 +1,6 @@
+{
+  "name": "MediVault",
+  "description": "Offline-first personal health record and vitals tracker architecture with Expo Router and SQLite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
