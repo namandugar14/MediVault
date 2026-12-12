@@ -13,6 +13,7 @@ import {
   deleteVitalLogInState,
   loadVaultState,
   loginUserInState,
+  resetUserPasswordInState,
   logoutUserInState,
   registerUserInState,
   saveDoctorEmailInState,
@@ -66,6 +67,17 @@ export default function App() {
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : "Invalid email or password.";
+    }
+  }, [vaultState]);
+
+  const handleResetPassword = useCallback((email: string, emergencyContact: string, newPassword: string): string | null => {
+    try {
+      const next = resetUserPasswordInState(vaultState, email, emergencyContact, newPassword);
+      saveVaultState(next);
+      setVaultState(next);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Unable to reset password.";
     }
   }, [vaultState]);
 
@@ -184,6 +196,7 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onLogin={handleLogin}
+        onResetPassword={handleResetPassword}
         onRegister={handleRegister}
         onLogout={handleLogout}
         onUpdateProfile={handleUpdateProfile}

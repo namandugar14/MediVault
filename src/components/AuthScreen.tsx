@@ -8,9 +8,12 @@ import {
 interface AuthScreenProps {
   onLogin: (email: string, password: string) => string | null;
   onRegister: (input: RegisterUserInput) => string | null;
+  onResetPassword?: (email: string, emergencyContact: string, newPassword: string) => string | null;
 }
 
-export function AuthScreen({ onLogin, onRegister }: AuthScreenProps) {
+export function AuthScreen({ onLogin, onRegister, onResetPassword }: AuthScreenProps) {
+  const [isResetting, setIsResetting] = useState(false);
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -23,12 +26,31 @@ export function AuthScreen({ onLogin, onRegister }: AuthScreenProps) {
 
   const handleSwitchMode = (next: 'login' | 'signup') => {
     setMode(next);
+    setIsResetting(false);
     setError(null);
+    setResetSuccess(null);
   };
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
+
+    if (mode === 'login' && isResetting) {
+      if (!onResetPassword) {
+        setError("Password reset is unavailable.");
+        return;
+      }
+      const res = onResetPassword(email, emergencyContact, password);
+      if (res) {
+        setError(res);
+        return;
+      }
+      setIsResetting(false);
+      setPassword("");
+      setEmergencyContact("");
+      setResetSuccess("Password updated! You can now log in with your new password.");
+      return;
+    }
 
     if (mode === 'login') {
       const result = onLogin(email, password);
@@ -98,7 +120,41 @@ export function AuthScreen({ onLogin, onRegister }: AuthScreenProps) {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3" noValidate>
-            {mode === 'signup' && (
+            {mode === 'login' && isResetting && (
+            <div className="space-y-3 rounded-xl bg-slate-50 border border-slate-200 p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-800">Reset Local Password</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsResetting(false);
+                    setError(null);
+                  }}
+                  className="text-xs font-semibold text-[#0D9488] hover:underline cursor-pointer"
+                >
+                  Back to Login
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Registered Emergency Contact
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={emergencyContact}
+                  onChange={(e) => setEmergencyContact(e.target.value)}
+                  placeholder="Enter the emergency contact saved on signup"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Enter your email above, your registered emergency contact here, and your new password in the password field.
+              </p>
+            </div>
+          )}
+
+          {mode === 'signup' && (
               <div>
                 <label
                   htmlFor="auth-name"
@@ -231,7 +287,28 @@ export function AuthScreen({ onLogin, onRegister }: AuthScreenProps) {
               </>
             )}
 
-            {error && (
+            {resetSuccess && (
+            <p className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+              {resetSuccess}
+            </p>
+          )}
+          {mode === 'login' && !isResetting && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsResetting(true);
+                  setError(null);
+                  setResetSuccess(null);
+                  setPassword("");
+                }}
+                className="text-xs font-semibold text-[#0D9488] hover:underline cursor-pointer"
+              >
+                Forgot password?
+              </button>
+            </div>
+          )}
+          {error && (
               <p role="alert" className="text-xs font-medium text-red-700">
                 {error}
               </p>
@@ -241,7 +318,7 @@ export function AuthScreen({ onLogin, onRegister }: AuthScreenProps) {
               type="submit"
               className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors cursor-pointer"
             >
-              {mode === 'login' ? 'Log In' : 'Create Account'}
+              {mode === 'login' ? (isResetting ? 'Reset Password' : 'Log In') : 'Create Account'}
             </button>
           </form>
         </div>

@@ -38,6 +38,7 @@ interface MobileAppPreviewProps {
   activeTab: MobileTabId;
   onSelectTab: (tab: MobileTabId) => void;
   onLogin: (email: string, password: string) => string | null;
+  onResetPassword?: (email: string, emergencyContact: string, newPassword: string) => string | null;
   onRegister: (input: RegisterUserInput) => string | null;
   onLogout: () => void;
   onUpdateProfile: (userId: number, input: UpdateUserInput) => string | null;
@@ -67,6 +68,7 @@ export function MobileAppPreview({
   activeTab,
   onSelectTab,
   onLogin,
+  onResetPassword,
   onRegister,
   onLogout,
   onUpdateProfile,
@@ -145,7 +147,7 @@ export function MobileAppPreview({
             </h2>
           </div>
         ) : !summary.activeUser ? (
-          <AuthScreen onLogin={onLogin} onRegister={onRegister} />
+          <AuthScreen onLogin={onLogin} onRegister={onRegister} onResetPassword={onResetPassword} />
         ) : (
           <>
             {/* Screen Top Header */}

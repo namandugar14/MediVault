@@ -720,6 +720,34 @@ export function loginUserInState(
   };
 }
 
+export function resetUserPasswordInState(
+  state: VaultDatabaseState,
+  emailInput: string,
+  emergencyContactInput: string,
+  newPassword: string,
+): VaultDatabaseState {
+  const email = emailInput.trim().toLowerCase();
+  if (!validateEmail(email)) {
+    throw new Error("Please enter a valid email address.");
+  }
+  const found = state.users.find((u) => u.email.trim().toLowerCase() === email);
+  if (!found) {
+    throw new Error("No local account found with that email.");
+  }
+  const cleanEmergency = emergencyContactInput.trim();
+  if (!cleanEmergency || found.emergency_contact.trim().toLowerCase() !== cleanEmergency.toLowerCase()) {
+    throw new Error("Emergency contact does not match our records.");
+  }
+  if (!newPassword || newPassword.length < 6) {
+    throw new Error("New password must be at least 6 characters.");
+  }
+  const hashed = hashPassword(newPassword);
+  return {
+    ...state,
+    users: state.users.map((u) => (u.id === found.id ? { ...u, password: hashed } : u)),
+  };
+}
+
 export function logoutUserInState(state: VaultDatabaseState): VaultDatabaseState {
   return {
     ...state,
