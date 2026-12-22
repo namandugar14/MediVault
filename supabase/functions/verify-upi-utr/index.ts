@@ -49,6 +49,7 @@ Deno.serve(async (req) => {
 
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
 
+    // 1. Try approving any existing pending request with this UTR
     const { data, error } = await supabaseAdmin
       .from("pro_upgrade_requests")
       .update({ status: "approved" })
@@ -63,10 +64,32 @@ Deno.serve(async (req) => {
       );
     }
 
+    const approvedCount = data?.length ?? 0;
+
+    // 2. Always store the verified UTR so late submissions auto-approve via trigger
+    const { error: upsertError } = await supabaseAdmin
+      .from("verified_upi_payments")
+      .upsert(
+        {
+          utr_number: cleanUtr,
+          amount: numericAmount,
+          matched: approvedCount > 0,
+        },
+        { onConflict: "utr_number" }
+      );
+
+    if (upsertError) {
+      return new Response(
+        JSON.stringify({ error: upsertError.message, code: upsertError.code }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     return new Response(
       JSON.stringify({
         ok: true,
-        approvedCount: data?.length ?? 0,
+        storedForLateSubmit: true,
+        approvedCount,
         records: data ?? [],
       }),
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }

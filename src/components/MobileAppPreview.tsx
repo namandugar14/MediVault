@@ -1,3 +1,4 @@
+import { supabase } from "../lib/supabase";
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
@@ -228,8 +229,32 @@ export function MobileAppPreview({
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-red-50 hover:text-red-700 text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                            Log Out
-                          </button>
+                    Log Out
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm("This will permanently delete your MediVault account and all saved data. Continue?")) return;
+                      const { data: { session } } = await supabase.auth.getSession();
+                      if (!session) {
+                        alert("Please log in again before deleting your account.");
+                        return;
+                      }
+                      const { error } = await supabase.functions.invoke("delete-account", {
+                        headers: { Authorization: `Bearer ${session.access_token}` },
+                      });
+                      if (error) {
+                        alert("Could not delete account: " + error.message);
+                        return;
+                      }
+                      localStorage.clear();
+                      await supabase.auth.signOut();
+                      window.location.reload();
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Delete Account
+                  </button>
                         </div>
                       )}
                     </div>

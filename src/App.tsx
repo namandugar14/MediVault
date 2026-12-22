@@ -55,7 +55,7 @@ export default function App() {
     void supabase.auth.signUp({
       email: input.email.trim().toLowerCase(),
       password: input.password,
-      options: { data: { full_name: input.name.trim() } },
+      options: { emailRedirectTo: window.location.origin, data: { full_name: input.name.trim() } },
     });
   }
       setVaultState(result.state);
